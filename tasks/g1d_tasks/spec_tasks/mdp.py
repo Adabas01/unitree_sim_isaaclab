@@ -195,6 +195,77 @@ def feed_objects(env, env_ids=None):
         print(f"[G1-D spec] fed at {float(t[i]):.1f} s: " + ", ".join(o["name"] for o in due), flush=True)
 
 
+HANDFUL_CLOSED_M, HANDFUL_OPEN_M = 0.012, 0.025     # pad gap below which a gripper counts as shut, above which as open
+HANDFUL_PAD_X = (0.110, 0.143)                      # pad centre and pad tip ahead of the Dex1 base link's origin [m]
+HANDFUL_MARGIN_M = 0.03                             # loose stuff stands out of its nominal bounding box by about this
+
+
+def hold_handfuls(env, env_ids=None):
+    """Interval event, every control step (ours): a spec object with the asset key `handful: left | right | any`
+    stands in for loose stuff that fills its box (bubble wrap). When that gripper shuts with its pad centre inside
+    the object's bounding box, the object is taken along with the gripper (its pose kept fixed in the gripper's
+    frame) until the gripper opens again; then it is let go at rest. This is scripted, not contact physics: a rigid
+    or soft body in the sim cannot be pinched anywhere as crumpled film can."""
+    wads = [o for o in env.cfg.task_spec["objects"] if o.get("asset", {}).get("handful")]
+    if not wads:
+        return
+    from isaaclab.utils.math import combine_frame_transforms, quat_apply, subtract_frame_transforms
+    from robots.g1d_joints import FINGER_JOINTS, GRIPPER_CLOSED, SIM_GAP_AT_CLOSED_M
+    robot = env.scene["robot"]
+    if not hasattr(env, "spec_handfuls"):
+        env.spec_handfuls = [dict() for _ in range(env.num_envs)]
+        env.spec_handful_ids = ({side: robot.body_names.index(f"{side}_dex1_base_link") for side in ("left", "right")},
+                                {side: [robot.joint_names.index(j) for j in FINGER_JOINTS if j.startswith(side)] for side in ("left", "right")})
+        env.spec_handful_open = [dict(left=True, right=True) for _ in range(env.num_envs)]
+    bodies, fingers = env.spec_handful_ids
+    for i in range(env.num_envs):
+        if int(env.episode_length_buf[i]) <= 1:                 # a new episode: nothing is held
+            env.spec_handfuls[i].clear()
+        ids = torch.tensor([i], device=env.device)
+        gap = {side: SIM_GAP_AT_CLOSED_M + 2 * (float(robot.data.joint_pos[i, fingers[side]].mean()) - GRIPPER_CLOSED) for side in bodies}
+        hand = {side: (robot.data.body_pos_w[ids, bodies[side]], robot.data.body_quat_w[ids, bodies[side]]) for side in bodies}
+        for o in wads:
+            asset = env.scene[object_key(o["name"])]
+            held = env.spec_handfuls[i].get(o["name"])
+            if held is not None:
+                side, rel_pos, rel_quat = held
+                if gap[side] > HANDFUL_OPEN_M:
+                    del env.spec_handfuls[i][o["name"]]
+                    asset.write_root_velocity_to_sim(torch.zeros((1, 6), device=env.device), env_ids=ids)
+                    print(f"[G1-D spec] {o['name']}: let go by the {side} gripper", flush=True)
+                    continue
+                pos, quat = combine_frame_transforms(hand[side][0], hand[side][1], rel_pos, rel_quat)
+                lin, ang = robot.data.body_lin_vel_w[ids, bodies[side]], robot.data.body_ang_vel_w[ids, bodies[side]]
+                lin = lin + torch.linalg.cross(ang, pos - hand[side][0])
+                asset.write_root_pose_to_sim(torch.cat((pos, quat), -1), env_ids=ids)
+                asset.write_root_velocity_to_sim(torch.cat((lin, ang), -1), env_ids=ids)
+                continue
+            allowed = ("left", "right") if o["asset"]["handful"] == "any" else (o["asset"]["handful"],)
+            for side in allowed:
+                shut_now = gap[side] < HANDFUL_CLOSED_M and env.spec_handful_open[i][side]
+                if not shut_now:
+                    continue
+                half = torch.tensor([float(v) / 2 for v in o["bounding_box"]], device=env.device)
+                inside, where = False, []
+                for ahead in HANDFUL_PAD_X:                     # the pad's centre or its tip inside the stuff
+                    pad = hand[side][0] + quat_apply(hand[side][1], torch.tensor([[ahead, 0.0, 0.0]], device=env.device))
+                    local, _ = subtract_frame_transforms(asset.data.root_pos_w[ids], asset.data.root_quat_w[ids], pad)
+                    inside = inside or bool((local[0].abs() <= half + HANDFUL_MARGIN_M).all())
+                    where.append([round(float(v), 3) for v in local[0]])
+                print(f"[G1-D spec] {o['name']}: {side} gripper shut with its pad centre / tip at {where} in the object's frame "
+                      f"(half sizes {[round(float(v), 3) for v in half]}): {'inside' if inside else 'outside'}", flush=True)
+                if inside:
+                    rel_pos, rel_quat = subtract_frame_transforms(hand[side][0], hand[side][1], asset.data.root_pos_w[ids], asset.data.root_quat_w[ids])
+                    env.spec_handfuls[i][o["name"]] = (side, rel_pos, rel_quat)
+                    print(f"[G1-D spec] {o['name']}: taken by the {side} gripper", flush=True)
+                    break
+        for side in bodies:                                       # a gripper must have been open to take something
+            if gap[side] > HANDFUL_OPEN_M:
+                env.spec_handful_open[i][side] = True
+            elif gap[side] < HANDFUL_CLOSED_M:
+                env.spec_handful_open[i][side] = False
+
+
 def object_poses(env):
     values = []
     for o in env.cfg.task_spec["objects"]:

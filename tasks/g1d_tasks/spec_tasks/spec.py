@@ -297,7 +297,14 @@ def spawn_cfg(o):
             compliant_contact_stiffness=float(o["asset"].get("stiffness", 2000.0)),
             compliant_contact_damping=float(o["asset"].get("damping", 20.0)))
         lump = dict(common, physics_material=soft, mass_props=sim_utils.MassPropertiesCfg(mass=float(o["asset"].get("mass", 0.01))))
-        return LumpCfg(size=tuple(bbox), seed=int(o["asset"].get("seed", 0)), **lump)
+        # optional `wrap: {size: [x, y, z], rgb: [...], opacity, squareness, offset: [x, y, z]}`: a larger lump drawn
+        # around it without collision (squareness towards 1: it fills its bounding box to the corners; offset of its
+        # centre from the colliding lump's)
+        wrap = o["asset"].get("wrap") or {}
+        return LumpCfg(size=tuple(bbox), seed=int(o["asset"].get("seed", 0)),
+                       wrap_size=tuple(wrap["size"]) if wrap.get("size") else None,
+                       wrap_color=tuple(wrap.get("rgb", (0.8, 0.85, 0.82))), wrap_opacity=float(wrap.get("opacity", 1.0)),
+                       wrap_squareness=float(wrap.get("squareness", 0.0)), wrap_offset=tuple(wrap.get("offset", (0.0, 0.0, 0.0))), **lump)
     if o["shape"] == "cube" and o["asset"].get("toy_banana"):
         # the author's toy banana (asset key `toy_banana: true`, optional `mass` [kg]; not in chiral's specs): a round
         # curved tube of the box's size (x along it, y across the curve, z its thickness) instead of the box

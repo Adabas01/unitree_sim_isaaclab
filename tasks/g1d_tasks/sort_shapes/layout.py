@@ -55,6 +55,18 @@ def load_settings(path=DEFAULT_SCENE, camera_profile=None):
     cfg.setdefault("room", {"size": [6.0, 6.0, 3.0], "ambient_intensity": 100.0, "ceiling_intensity": 2500.0})
     _numbers(cfg["room"]["size"], 3, "room.size", True)
     _numbers([cfg["room"]["ambient_intensity"], cfg["room"]["ceiling_intensity"]], 2, "room light intensity", True)
+    # room.backdrop (optional): {"usd": file, "position": [x, y, z]}: a visual-only USD shown around the workspace, e.g.
+    # a shell textured with the real cell's camera images; a relative path is taken from the scene file's folder
+    backdrop = cfg["room"].get("backdrop")
+    if backdrop is not None:
+        if not isinstance(backdrop, dict) or not isinstance(backdrop.get("usd"), str):
+            raise ValueError("room.backdrop must be an object with a 'usd' file")
+        _numbers(backdrop.setdefault("position", [0.0, 0.0, 0.0]), 3, "room.backdrop.position")
+        usd = Path(backdrop["usd"]).expanduser()
+        usd = usd if usd.is_absolute() else Path(path).resolve().parent / usd
+        if not usd.is_file():
+            raise ValueError(f"room.backdrop.usd not found: {usd}")
+        backdrop["usd"] = str(usd)
     if any(v < 4 for v in cfg["room"]["size"][:2]) or cfg["room"]["size"][2] < 2.5:
         raise ValueError("The room must be at least 4 × 4 × 2.5 metres")
     table = cfg["table"]
@@ -65,6 +77,20 @@ def load_settings(path=DEFAULT_SCENE, camera_profile=None):
         raise ValueError("Table height must exceed its thickness")
     robot = cfg["robot"]
     robot.setdefault("controller_alignment", False)
+    # robot.finger_look (optional): {"color": [r, g, b], "roughness", "metallic", "texture": image file, "texture_size_m"}:
+    # own material for the Dex1 fingers (visuals.py); a relative texture path is taken from the scene file's folder
+    finger = robot.get("finger_look")
+    if finger is not None:
+        if not isinstance(finger, dict):
+            raise ValueError("robot.finger_look must be an object")
+        _numbers(finger.setdefault("color", [0.05, 0.05, 0.055]), 3, "robot.finger_look.color")
+        _numbers([finger.setdefault("roughness", 0.5), finger.setdefault("metallic", 0.0), finger.setdefault("texture_size_m", 0.016)], 3, "robot.finger_look values")
+        if finger.get("texture"):
+            texture = Path(finger["texture"]).expanduser()
+            texture = texture if texture.is_absolute() else Path(path).resolve().parent / texture
+            if not texture.is_file():
+                raise ValueError(f"robot.finger_look.texture not found: {texture}")
+            finger["texture"] = str(texture)
     if type(robot["controller_alignment"]) is not bool:
         raise ValueError("robot.controller_alignment must be boolean")
     _numbers([robot["base_height"], robot["torso_pitch"], robot["torso_yaw"]], 3, "robot pose")

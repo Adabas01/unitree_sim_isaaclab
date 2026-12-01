@@ -214,10 +214,23 @@ class Rubric:
         return (not self._grasp_obj(i, obj) and bool(np.all(c[:2] >= lo[:2]) and np.all(c[:2] <= hi[:2]))
                 and hi[2] - 0.02 <= olo[2] <= hi[2] + 0.02)
 
+    def _centre_in_named(self, i, obj, target):
+        """`obj` lies in `target`, not held: its centre over the target's footprint and between the target's bottom
+        and top (ours, not in chiral: the author's rule for objects thrown into a container, where the strict
+        `inside` test fails on a tilted object's bounding box reaching through the floor)."""
+        lo, hi = self._box(target)[i]
+        olo, ohi = self._box(obj)[i]
+        c = (olo + ohi) / 2
+        return (not self._grasp_obj(i, obj) and bool(np.all(c[:2] >= lo[:2]) and np.all(c[:2] <= hi[:2]))
+                and lo[2] - 0.02 < c[2] < hi[2])
+
     def _placed_named(self, i, placement):
-        """One rubric.placements entry, [object, target] or [object, target, inside | on] (default: place_check)."""
+        """One rubric.placements entry, [object, target] or [object, target, inside | on | centre] (default:
+        place_check)."""
         obj, target = placement[0], placement[1]
         mode = placement[2] if len(placement) > 2 else self.opts.get("place_check", "inside")
+        if mode == "centre":
+            return self._centre_in_named(i, obj, target)
         return self._on_named(i, obj, target) if mode == "on" else self._inside_named(i, obj, target)
 
     def _capped(self, i):

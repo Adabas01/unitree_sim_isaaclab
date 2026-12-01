@@ -81,6 +81,8 @@ class SpecEventsCfg:
     place_objects = EventTermCfg(func=mdp.place_objects, mode="reset")
     # objects with the spec key `feed_at_s` come in during the episode (mdp.feed_objects); no effect on other specs
     feed_objects = EventTermCfg(func=mdp.feed_objects, mode="interval", interval_range_s=(0.1, 0.1))
+    # objects with the asset key `handful` follow a gripper that shuts inside them (mdp.hold_handfuls), every step
+    hold_handfuls = EventTermCfg(func=mdp.hold_handfuls, mode="interval", interval_range_s=(0.001, 0.001))
 
 
 @configclass

@@ -258,7 +258,13 @@ class G1DBridge:
           moving:   the drive pulls towards the target less the moving friction (target shifted by it / kp), so
                     the joint stops that far short, as with Coulomb friction;
           standing: a joint that has come to rest there sticks: the drive holds it where it stands until
-                    kp * |target - that position| exceeds F."""
+                    kp * |target - that position| exceeds F.
+        Optional scene key robot.joint_stiction_moving_fraction (default 1): while another joint of the same arm
+        moves faster than MOVING_ARM_SPEED, a joint's breakaway torque is only this share of F (and its moving
+        friction not more than that). On the real robot the right shoulder pitch stands still under a command up
+        to 0.027 rad away while the arm waits, but follows commands 0.007-0.023 rad ahead once the shoulder roll
+        swings in the approach (real conveyor rollout 160128, 2026-11-27); with F alone the sim joint made 37 % of
+        the commanded descent and the hand hovered over the passing box (2026-11-30)."""
         robot = self.env.cfg.sorting["robot"] if hasattr(self.env.cfg, "sorting") else {}
         values = robot.get("joint_stiction_nm") or {}
         self._stiction = None
@@ -270,22 +276,32 @@ class G1DBridge:
         self._still = [0] * len(ARM_JOINTS)
         # optional scene key robot.joint_stiction_kinetic_fraction: moving friction as a share of the breakaway torque
         self._kinetic_fraction = float(robot.get("joint_stiction_kinetic_fraction", self.KINETIC_FRACTION))
+        self._moving_fraction = float(robot.get("joint_stiction_moving_fraction", 1.0))
+        if not 0.0 < self._moving_fraction <= 1.0:
+            raise ValueError("robot.joint_stiction_moving_fraction must be in (0, 1]")
         print(f"[G1-D SDK] joint stiction [Nm]: {dict(zip(ARM_JOINTS, self._stiction))}, moving share {self._kinetic_fraction}", flush=True)
 
     STICK_SPEED = 0.02       # rad/s: slower than this for STICK_STEPS control steps counts as standing still
     STICK_STEPS = 2
     KINETIC_FRACTION = 0.5   # moving friction as a share of the breakaway torque (default)
+    MOVING_ARM_SPEED = 0.15  # rad/s: a joint this fast counts as "the arm moves" for its arm's other joints
 
     def _stick(self, arm, measured, arm_destinations):
         """The arm command with the joint friction model applied to its position targets (see _init_stiction)."""
         q, dq = list(arm.q), list(arm.dq)
         speed = self.robot.data.joint_vel[0, self._arm_ids].abs().cpu().tolist()
         position = measured[0, arm_destinations].cpu().tolist()
+        half = len(self._stiction) // 2                      # ARM_JOINTS: the left arm's joints, then the right arm's
         for j, limit in enumerate(self._stiction):
             if limit <= 0 or not arm.active[j] or arm.kp[j] <= 0:
                 self._stuck[j] = False
                 continue
             kinetic = self._kinetic_fraction * limit
+            if self._moving_fraction < 1.0:
+                side = range(0, half) if j < half else range(half, len(self._stiction))
+                if any(speed[k] > self.MOVING_ARM_SPEED for k in side if k != j):
+                    limit = self._moving_fraction * limit
+                    kinetic = min(kinetic, limit)
             error, shift = arm.q[j] - position[j], kinetic / arm.kp[j]
             pulled = arm.q[j] - math.copysign(shift, error)
             if self._stuck[j] and arm.kp[j] * abs(arm.q[j] - self._stuck_q[j]) > limit:

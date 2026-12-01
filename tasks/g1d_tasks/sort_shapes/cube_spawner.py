@@ -87,21 +87,39 @@ class DishCfg(MeshCfg):
     sections: int = 48
 
 
-def lump_mesh(size, seed=0, roughness=0.14):
-    """An irregular rounded lump filling the box `size` (x, y, z): a sphere with bumps, scaled per axis."""
+def lump_mesh(size, seed=0, roughness=0.14, squareness=0.0, subdivisions=2):
+    """An irregular rounded lump filling the box `size` (x, y, z): a sphere with bumps, scaled per axis. With
+    `squareness` towards 1 the sphere is first pushed out towards its bounding box, so that the lump fills the box's
+    corners as well (0: an ellipsoid)."""
     import numpy as np
-    mesh = trimesh.creation.icosphere(subdivisions=2)
+    mesh = trimesh.creation.icosphere(subdivisions=subdivisions)
     rng = np.random.default_rng(seed)
-    v = mesh.vertices * (1.0 + roughness * rng.uniform(-1.0, 1.0, (len(mesh.vertices), 1)))
+    v = np.sign(mesh.vertices) * np.abs(mesh.vertices) ** (1.0 - 0.75 * float(squareness))
+    v = v * (1.0 + roughness * rng.uniform(-1.0, 1.0, (len(v), 1)))
     v = v / np.abs(v).max(0) * (np.asarray(size, float) / 2)
     return trimesh.Trimesh(v, mesh.faces, process=False)
 
 
 @clone
 def spawn_lump(prim_path, cfg, translation=None, orientation=None, **kwargs):
-    """Rigid lump mesh (a stand-in for a soft wad, e.g. bubble wrap or a glove); collision is its convex hull."""
+    """Rigid lump mesh (a stand-in for a soft wad, e.g. bubble wrap or a glove); collision is its convex hull.
+    With `wrap_size` a second, larger lump is drawn around it without collision (`wrap_color`, `wrap_opacity`): loose
+    wrap fills its box to the walls and gives way to a finger, which the colliding core must not block."""
     stage = get_current_stage()
     _spawn_mesh_geom_from_mesh(prim_path, cfg, lump_mesh(cfg.size, cfg.seed), translation, orientation, None, stage=stage)
+    if cfg.wrap_size is not None:
+        from pxr import Gf, UsdGeom, Vt
+        square = float(cfg.wrap_squareness)
+        mesh = lump_mesh(cfg.wrap_size, cfg.seed + 1, roughness=0.22 if square == 0 else 0.10, squareness=square,
+                         subdivisions=2 if square == 0 else 3)
+        mesh.vertices = mesh.vertices + [float(c) for c in cfg.wrap_offset]
+        wrap = UsdGeom.Mesh.Define(stage, f"{prim_path}/wrap/mesh")
+        wrap.CreatePointsAttr(Vt.Vec3fArray([Gf.Vec3f(*map(float, v)) for v in mesh.vertices]))
+        wrap.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(mesh.faces)))
+        wrap.CreateFaceVertexIndicesAttr(Vt.IntArray([int(i) for i in mesh.faces.flatten()]))
+        wrap.CreateSubdivisionSchemeAttr("none")
+        wrap.CreateDisplayColorAttr(Vt.Vec3fArray([Gf.Vec3f(*map(float, cfg.wrap_color))]))
+        wrap.CreateDisplayOpacityAttr(Vt.FloatArray([float(cfg.wrap_opacity)]))
     return stage.GetPrimAtPath(prim_path)
 
 
@@ -112,6 +130,14 @@ class LumpCfg(MeshCfg):
     """Bounding box (x, y, z) [m]."""
     seed: int = 0
     """Seed of the bumps."""
+    wrap_size: tuple | None = None
+    """Bounding box (x, y, z) [m] of a larger lump drawn around the colliding one, without collision."""
+    wrap_color: tuple = (0.8, 0.85, 0.82)
+    wrap_opacity: float = 1.0
+    wrap_squareness: float = 0.0
+    """0: the wrap is an ellipsoid with bumps; towards 1 it fills its bounding box to the corners."""
+    wrap_offset: tuple = (0.0, 0.0, 0.0)
+    """Centre of the wrap relative to the colliding lump's [m]."""
 
 
 @clone

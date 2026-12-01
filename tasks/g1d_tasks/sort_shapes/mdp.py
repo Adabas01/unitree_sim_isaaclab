@@ -101,11 +101,43 @@ def camera_rgb(env, name):
     rgb = env.scene[name].data.output["rgb"][..., :3]
     camera = env.cfg.sorting["cameras"].get(CAMERA_SETTINGS.get(name), {})
     if "intrinsics" not in camera:
-        return rgb.clone()
+        return auto_exposure(rgb.clone(), camera.get("auto_exposure"), camera.get("color_gain"))
     warps = env.__dict__.setdefault("_g1d_lens_warps", {})
     if name not in warps:
         warps[name] = LensWarp(camera["intrinsics"])
-    return warps[name](rgb)
+    return auto_exposure(warps[name](rgb), camera.get("auto_exposure"), camera.get("color_gain"))
+
+
+def auto_exposure(rgb, setting, color_gain=None):
+    """The real cameras expose automatically: they hold the mean of the image near a fixed value, so a view filled
+    by a dark belt comes out light with its surroundings washed out. Optional camera key
+    `auto_exposure: {"target_mean": <0-255>, "max_gain": <default 6>}`: each image [N, H, W, 3] (uint8) is scaled in
+    linear light (gamma 2.2, values clipped at white) so that its mean becomes the target. The gain is found on the
+    histogram of every 8th pixel and applied through a 256-entry table (the physics runs on the CPU, and so does this).
+    Optional camera key `color_gain: [r, g, b]`: the channels are scaled by these factors in linear light first (the
+    white balance of that camera against the one the scene's textures were taken with)."""
+    if not setting and not color_gain:
+        return rgb
+    linear = (torch.arange(256, dtype=torch.float32, device=rgb.device) / 255.0) ** 2.2
+    channel = torch.tensor([float(c) for c in (color_gain or (1.0, 1.0, 1.0))], dtype=torch.float32, device=rgb.device)
+    table = lambda gain: (linear[None, :] * channel[:, None] * gain).clamp(0.0, 1.0) ** (1 / 2.2) * 255.0     # [3, 256]
+    target, limit = (float(setting["target_mean"]), float(setting.get("max_gain", 6.0))) if setting else (None, 1.0)
+    out = torch.empty_like(rgb)
+    for k in range(len(rgb)):
+        low, high = 1 / limit, limit
+        if setting:
+            sub = rgb[k, ::8, ::8].reshape(-1, 3).long()
+            counts = torch.stack([torch.bincount(sub[:, c], minlength=256).float() for c in range(3)])
+            for _ in range(14):                            # bisection on the gain (the mean grows with it)
+                mid = (low * high) ** 0.5
+                if float((counts * table(mid)).sum() / counts.sum()) < target:
+                    low = mid
+                else:
+                    high = mid
+        lut = table((low * high) ** 0.5).round().to(rgb.dtype)
+        for c in range(3):
+            out[k, ..., c] = lut[c][rgb[k, ..., c].long()]
+    return out
 
 
 def object_poses(env):

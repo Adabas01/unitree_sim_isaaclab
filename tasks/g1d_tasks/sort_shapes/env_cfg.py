@@ -101,6 +101,12 @@ def build_workspace(settings):
     back = 0.5 + rx / 2 - 0.42
     for prop in room.get("props", []):
         box(f"prop_{prop['name']}", prop["size"], prop["position"], prop["color"])
+    # room.backdrop: a visual-only USD around the workspace (layout.py), e.g. the real cell as seen by the head camera
+    if room.get("backdrop"):
+        scene.backdrop = AssetBaseCfg(
+            prim_path="{ENV_REGEX_NS}/Backdrop", spawn=sim_utils.UsdFileCfg(usd_path=room["backdrop"]["usd"]),
+            init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(room["backdrop"]["position"])),
+        )
     for y in (-0.85, 0.85) if room.get("furniture", True) else ():
         box(f"shelf_post_{'l' if y > 0 else 'r'}", (0.05, 0.05, 1.9), (back, y, 0.95), (0.09, 0.12, 0.15))
     for level in range(4) if room.get("furniture", True) else ():
@@ -153,6 +159,7 @@ def build_workspace(settings):
     if "belt_velocity_xy" in table:
         # a conveyor instead of a table: the top is a kinematic body whose surface moves at table.belt_velocity_xy
         # [m/s], between two fixed side rails (table.rail_width, default 0.04 m; outside size_xy, tops flush) on a body
+        # table.roughness (optional, default 0.6): a low value makes the belt top glossy, as a real PVC belt is
         from .belt import BeltCfg
         vx, vy = table["belt_velocity_xy"]
         scene.table_top = AssetBaseCfg(
@@ -162,7 +169,7 @@ def build_workspace(settings):
                 rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
                 collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True, contact_offset=0.002, rest_offset=0.0),
                 physics_material=scene_material(),
-                visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=top_color, roughness=0.6),
+                visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=top_color, roughness=float(table.get("roughness", 0.6))),
             ),
             init_state=AssetBaseCfg.InitialStateCfg(pos=(tx, ty, height - thickness / 2)),
         )
@@ -363,5 +370,6 @@ def apply_sim_settings(cfg):
     cfg.sim.physx.bounce_threshold_velocity = 0.05
     cfg.episode_length_s = cfg.evaluation["episode_timeout_s"]
     cfg.num_rerenders_on_reset = 1
-    cfg.viewer.eye = (1.8, 1.6, 1.8)
+    # the window's viewpoint; with a backdrop (room.backdrop) it must stand inside the shell, whose outside is dark
+    cfg.viewer.eye = (1.25, 1.05, 1.95) if cfg.sorting["room"].get("backdrop") else (1.8, 1.6, 1.8)
     cfg.viewer.lookat = (0.4, 0.0, 0.9)
